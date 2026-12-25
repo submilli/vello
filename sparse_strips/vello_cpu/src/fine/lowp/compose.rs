@@ -46,7 +46,7 @@ fn compose_inner<S: Simd>(
         Compose::Copy => Copy::compose(simd, src_c, bg_c),
         Compose::DestOver => DestOver::compose(simd, src_c, bg_c),
         Compose::Dest => Dest::compose(simd, src_c, bg_c),
-        Compose::SrcIn => SrcIn::compose(simd, src_c, bg_c),
+        Compose::SrcIn => source_in(simd, src_c, bg_c),
         Compose::DestIn => DestIn::compose(simd, src_c, bg_c),
         Compose::SrcOut => SrcOut::compose(simd, src_c, bg_c),
         Compose::DestOut => DestOut::compose(simd, src_c, bg_c),
@@ -66,6 +66,16 @@ fn compose_inner<S: Simd>(
     }
 
     res
+}
+
+// Source-in scales every premultiplied channel by destination alpha.
+// Round the product to the nearest byte as in Canvas. The approximate
+// div_255 biases faint sources upward (127 × 127 gives 64 instead of 63).
+#[inline(always)]
+fn source_in<S: Simd>(simd: S, src: u8x32<S>, bg: u8x32<S>) -> u8x32<S> {
+    let product = simd.widen_u8x32(src) * simd.widen_u8x32(bg.splat_4th());
+    let biased = product + u16x32::splat(simd, 128);
+    simd.narrow_u16x32((biased + (biased >> 8)) >> 8)
 }
 
 macro_rules! compose {
@@ -133,12 +143,6 @@ compose!(
     false
 );
 compose!(
-    SrcIn,
-    |_, _, al_b: u8x32<S>| al_b,
-    |simd, _, _| u8x32::splat(simd, 0),
-    false
-);
-compose!(
     DestIn,
     |simd, _, _| u8x32::splat(simd, 0),
     |_, al_s: u8x32<S>, _| al_s,
@@ -174,3 +178,34 @@ compose!(
     |simd, _, _| u8x32::splat(simd, 255),
     true
 );
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::peniko::Mix;
+
+    #[test]
+    fn source_in_rounds_each_channel_by_destination_alpha() {
+        let simd = Fallback::new();
+        let mode = BlendMode::new(Mix::Normal, Compose::SrcIn);
+        for alpha in 0..=255_u8 {
+            let backdrop = u8x32::from_slice(simd, &[0, 0, 0, alpha].repeat(8));
+            for start in (0..256).step_by(8) {
+                let source: [u8; 32] = core::array::from_fn(|i| {
+                    if i % 4 == 3 {
+                        255
+                    } else {
+                        (start + i / 4) as u8
+                    }
+                });
+                let result = mode.compose(simd, u8x32::from_slice(simd, &source), backdrop, None);
+                let mut bytes = [0; 32];
+                result.store_slice(&mut bytes);
+                assert_eq!(
+                    bytes,
+                    source.map(|c| ((u16::from(c) * u16::from(alpha) + 127) / 255) as u8)
+                );
+            }
+        }
+    }
+}
