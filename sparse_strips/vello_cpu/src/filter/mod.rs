@@ -23,6 +23,7 @@ mod image;
 mod lighting;
 mod morphology;
 mod offset;
+mod opacity;
 #[cfg(test)]
 mod reach_tests;
 mod shift;
@@ -79,6 +80,37 @@ pub(crate) trait FilterEffect {
     fn execute_highp(&self, pixmap: &mut Pixmap, filter_scratch: &mut ScratchBuffer);
 }
 
+fn apply_color_or_chain(
+    filter: &Filter,
+    pixmap: &mut Pixmap,
+    mut run: impl FnMut(&mut Pixmap, &Filter),
+) -> bool {
+    let primitives = filter.graph.primitives.as_slice();
+    if filter.graph.is_sequential() {
+        opacity::execute(
+            pixmap,
+            primitives,
+            FilterPrimitive::opacity_amount,
+            |pixels, primitive| {
+                run(pixels, &Filter::from_primitive(primitive.clone()));
+            },
+        );
+        return true;
+    }
+    match primitives {
+        [FilterPrimitive::ColorMatrix { matrix }] => color_matrix::apply(pixmap, matrix),
+        [primitive @ FilterPrimitive::ComponentTransfer { .. }] => {
+            // Direct construction bypasses chain admission. Ignore invalid
+            // opacity (including NaN) and unsupported standalone transfers.
+            if let Some(amount) = primitive.opacity_amount() {
+                opacity::apply(pixmap, [amount]);
+            }
+        }
+        _ => return false,
+    }
+    true
+}
+
 /// Apply the low-precision (u8) version of a filter effect to a layer.
 ///
 /// This function dispatches filter primitives from a filter graph to their
@@ -99,19 +131,9 @@ pub(crate) fn filter_lowp(
     filter_scratch: &mut ScratchBuffer,
     transform: Affine,
 ) {
-    if filter.graph.is_sequential() {
-        for primitive in &filter.graph.primitives {
-            filter_lowp(
-                &Filter::from_primitive(primitive.clone()),
-                pixmap,
-                filter_scratch,
-                transform,
-            );
-        }
-        return;
-    }
-    if let [FilterPrimitive::ColorMatrix { matrix }] = filter.graph.primitives.as_slice() {
-        color_matrix::apply(pixmap, matrix);
+    if apply_color_or_chain(filter, pixmap, |pixels, step| {
+        filter_lowp(step, pixels, filter_scratch, transform);
+    }) {
         return;
     }
     let prepared_filter = PreparedFilter::new(filter, &transform);
@@ -152,19 +174,9 @@ pub(crate) fn filter_highp(
     filter_scratch: &mut ScratchBuffer,
     transform: Affine,
 ) {
-    if filter.graph.is_sequential() {
-        for primitive in &filter.graph.primitives {
-            filter_highp(
-                &Filter::from_primitive(primitive.clone()),
-                pixmap,
-                filter_scratch,
-                transform,
-            );
-        }
-        return;
-    }
-    if let [FilterPrimitive::ColorMatrix { matrix }] = filter.graph.primitives.as_slice() {
-        color_matrix::apply(pixmap, matrix);
+    if apply_color_or_chain(filter, pixmap, |pixels, step| {
+        filter_highp(step, pixels, filter_scratch, transform);
+    }) {
         return;
     }
     let prepared_filter = PreparedFilter::new(filter, &transform);

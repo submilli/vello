@@ -30,8 +30,15 @@ pub(super) fn try_apply(
         return false;
     };
     let (width, height) = (pixmap.width(), pixmap.height());
-    for step in steps {
-        match step {
+    super::opacity::execute(
+        pixmap,
+        &steps,
+        |step| match step {
+            ChainStep::Opacity(amount) => Some(*amount),
+            _ => None,
+        },
+        |pixmap, step| match *step {
+            ChainStep::Opacity(_) => {}
             ChainStep::Blur {
                 std_deviation,
                 layer,
@@ -41,8 +48,8 @@ pub(super) fn try_apply(
                 super::svg_blur::blur(pixmap, sigma, layer, ColorSpace::Srgb);
             }
             ChainStep::ColorMatrix(matrix) => super::color_matrix::apply(pixmap, matrix),
-        }
-    }
+        },
+    );
     true
 }
 

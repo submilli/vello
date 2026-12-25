@@ -27,12 +27,14 @@ pub enum ChainStep<'a> {
         /// The pixels the input may hold, in the layer's coordinates.
         layer: Rect,
     },
+    /// A CSS alpha transfer that leaves transparent input transparent.
+    Opacity(f32),
     /// A color matrix that maps transparent input to transparent output.
     ColorMatrix(&'a [f32; 20]),
 }
 
 /// The steps of `filter` over its layer, or `None` unless it is a sequential
-/// chain of blurs and color matrices with a zero alpha offset.
+/// chain of blurs, opacity and color matrices with a zero alpha offset.
 ///
 /// `content` is what the layer's drawing covers and `visible` what its parent
 /// shows, both in the layer's coordinates. Reaches are the primitives'
@@ -63,6 +65,9 @@ pub fn plan<'a>(
                 },
                 linear.transform_rect_bbox(primitive.filter_expansion()),
             ),
+            FilterPrimitive::ComponentTransfer { .. } => {
+                (ChainStep::Opacity(primitive.opacity_amount()?), Rect::ZERO)
+            }
             FilterPrimitive::ColorMatrix { matrix } if matrix[19] == 0.0 => {
                 (ChainStep::ColorMatrix(matrix), Rect::ZERO)
             }
@@ -101,7 +106,7 @@ pub fn extent(steps: &[ChainStep<'_>], visible: Rect) -> Rect {
         .iter()
         .filter_map(|step| match step {
             ChainStep::Blur { layer, .. } => Some(*layer),
-            ChainStep::ColorMatrix(_) => None,
+            ChainStep::Opacity(_) | ChainStep::ColorMatrix(_) => None,
         })
         // Disjoint intersections are empty but still positioned; union would grow to them.
         .filter(|layer| layer.area() > 0.0)
@@ -144,7 +149,7 @@ mod tests {
             .into_iter()
             .filter_map(|step| match step {
                 ChainStep::Blur { layer, .. } => Some(layer),
-                ChainStep::ColorMatrix(_) => None,
+                ChainStep::Opacity(_) | ChainStep::ColorMatrix(_) => None,
             })
             .collect()
     }

@@ -33,6 +33,43 @@ mod tests {
     use vello_common::kurbo::Affine;
 
     #[test]
+    fn css_opacity_truncates_alpha_but_matrix_rounds() {
+        use vello_common::color::PremulRgba8;
+        use vello_common::filter_effects::{FilterPrimitive, matrices};
+
+        let apply = |filter: Filter, a| {
+            let mut pixels = Pixmap::new(1, 1);
+            pixels.data_mut()[0] = PremulRgba8 {
+                r: a,
+                g: a,
+                b: a,
+                a,
+            };
+            filter_lowp(
+                &filter,
+                &mut pixels,
+                &mut ScratchBuffer::default(),
+                Affine::IDENTITY,
+            );
+            pixels.data()[0].a
+        };
+        let opacity = |amount| Filter::from_function(FilterFunction::Opacity { amount });
+        let mut matrix = matrices::IDENTITY;
+        matrix[18] = 0.5;
+        assert_eq!(
+            apply(
+                Filter::from_primitive(FilterPrimitive::ColorMatrix { matrix }),
+                255
+            ),
+            128
+        );
+        assert_eq!(
+            [apply(opacity(0.5), 255), apply(opacity(0.75), 129)],
+            [127, 96]
+        );
+    }
+
+    #[test]
     fn css_chain_clamps_each_step_and_preserves_premultiplied_alpha() {
         let mut pixels = Pixmap::new(1, 1);
         pixels.data_mut()[0].r = 64;

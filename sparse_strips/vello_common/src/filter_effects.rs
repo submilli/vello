@@ -15,6 +15,7 @@
 //!
 //! **Filter Functions:**
 //! - `Blur` - Gaussian blur effect
+//! - `Opacity` - Alpha transfer, alone or in a sequential CPU chain
 //!
 //! **Filter Primitives (Single Use Only):**
 //! - `Flood` - Solid color fill
@@ -23,8 +24,7 @@
 //! - `DropShadowOnly` - Drop shadow effect without the original input
 //! - `Offset` - Translation/shift (single primitive)
 //!
-//! **Note:** Currently only single primitive filters are supported. Filter graphs with
-//! multiple connected primitives are not yet implemented.
+//! The CPU renderer also supports bounded sequences through [`Filter::from_chain`].
 //!
 //! ### 🚧 Not Yet Implemented
 //!
@@ -34,7 +34,7 @@
 //!
 //! **Filter Functions:**
 //! - `Brightness`, `Contrast`, `Grayscale`, `HueRotate`, `Invert`,
-//!   `Opacity`, `Saturate`, `Sepia`
+//!   `Saturate`, `Sepia`
 //!
 //! **Filter Primitives:**
 //! - `ColorMatrix` - Matrix-based color transformation
@@ -276,7 +276,7 @@ pub enum FilterFunction {
     },
     //
     // ============================================================
-    // TODO: The following filter functions are not yet implemented
+    // CPU color filters lower to matrices or alpha component transfer.
     // ============================================================
     //
     /// Brightness adjustment.
@@ -632,6 +632,24 @@ pub enum FilterPrimitive {
 }
 
 impl FilterPrimitive {
+    /// The slope of a CSS opacity transfer. General SVG transfers may also
+    /// change RGB, add alpha or amplify it and require separate handling.
+    pub fn opacity_amount(&self) -> Option<f32> {
+        match self {
+            Self::ComponentTransfer {
+                red_function: None | Some(TransferFunction::Identity),
+                green_function: None | Some(TransferFunction::Identity),
+                blue_function: None | Some(TransferFunction::Identity),
+                alpha_function:
+                    Some(TransferFunction::Linear {
+                        slope,
+                        intercept: 0.0,
+                    }),
+            } if (0.0..=1.0).contains(slope) => Some(*slope),
+            _ => None,
+        }
+    }
+
     /// The filter expansion of the primitive, see [`Filter::filter_expansion`].
     pub fn filter_expansion(&self) -> Rect {
         match self {

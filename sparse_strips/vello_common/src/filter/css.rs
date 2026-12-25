@@ -4,7 +4,9 @@
 //! CSS filter conversion and the bounded sequential CPU subset.
 
 use super::parameters::MAX_BLUR_DEVIATION;
-use crate::filter_effects::{EdgeMode, FilterFunction, FilterPrimitive, matrices};
+use crate::filter_effects::{
+    EdgeMode, FilterFunction, FilterPrimitive, TransferFunction, matrices,
+};
 #[cfg(not(feature = "std"))]
 use peniko::kurbo::common::FloatFuncs as _;
 
@@ -30,7 +32,17 @@ pub(crate) fn primitive(function: FilterFunction) -> FilterPrimitive {
             let amount = amount.clamp(0.0, 1.0);
             rgb_linear(&mut matrix, 1.0 - 2.0 * amount, amount);
         }
-        FilterFunction::Opacity { amount } => matrix[18] = amount.clamp(0.0, 1.0),
+        FilterFunction::Opacity { amount } => {
+            return FilterPrimitive::ComponentTransfer {
+                red_function: None,
+                green_function: None,
+                blue_function: None,
+                alpha_function: Some(TransferFunction::Linear {
+                    slope: amount.clamp(0.0, 1.0),
+                    intercept: 0.0,
+                }),
+            };
+        }
         FilterFunction::Grayscale { amount } => {
             let amount = amount.clamp(0.0, 1.0);
             for (output, grayscale) in matrix.iter_mut().zip(matrices::GRAYSCALE) {
@@ -93,6 +105,9 @@ fn saturation(amount: f32) -> [f32; 20] {
 
 /// Primitives the sequential CPU chain executes, with admitted parameters.
 pub(crate) fn supported(primitive: &FilterPrimitive) -> bool {
+    if primitive.opacity_amount().is_some() {
+        return true;
+    }
     matches!(
         primitive,
         FilterPrimitive::ColorMatrix { .. }

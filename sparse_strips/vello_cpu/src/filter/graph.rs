@@ -88,6 +88,12 @@ impl Execution<'_> {
     fn node(&mut self, node: &Node, frame: &Frame) -> Framed {
         let region = node.region.intersect(self.graph.region());
         let mut result = match node.primitive {
+            FilterPrimitive::ComponentTransfer { .. } if super::opacity::slope(node).is_some() => {
+                let (input, amounts) = super::opacity::graph_run(self.graph, node);
+                let mut output = self.input(input, frame.kept);
+                super::opacity::apply(&mut output.pixels, amounts.into_iter().rev());
+                output
+            }
             FilterPrimitive::Offset { dx, dy } => self.offset(node.input, frame.kept, [dx, dy]),
             FilterPrimitive::Tile => self.tile(node, frame.kept),
             _ => self.computed(node, frame, region),
