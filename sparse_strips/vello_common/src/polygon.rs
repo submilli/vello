@@ -17,7 +17,6 @@ pub(crate) fn prepare(lines: &mut Vec<Line>, height: u16) -> bool {
     }
     lines.retain_mut(|line| clip_vertical(line, f32::from(height)));
     crate::stroke_rect::snap_edges(lines);
-    lines.retain(|l| l.p0.y != l.p1.y);
     true
 }
 
@@ -29,7 +28,7 @@ fn clip_vertical(line: &mut Line, bottom: f32) -> bool {
     } else {
         (&mut line.p1, &mut line.p0)
     };
-    if a.y >= bottom || b.y <= 0.0 || a.y == b.y {
+    if a.y >= bottom || b.y <= 0.0 {
         return false;
     }
     if a.y < 0.0 || b.y > bottom {
@@ -62,7 +61,11 @@ impl Scan {
         }
     }
 
-    pub(crate) fn finish_row(&self, lines: &mut [Line], strips: &[Strip], alphas: &mut [u8]) {
+    pub(crate) fn finish_row(&self, lines: &mut Vec<Line>, strips: &[Strip], alphas: &mut [u8]) {
+        // Horizontal edges mark tiles that need per-row coverage between the
+        // sides. Only discard them after rasterization, when pairing slopes.
+        lines.retain(|l| l.p0.y != l.p1.y);
+        let lines = lines.as_mut_slice();
         match self {
             Self::Single => {
                 if let [a, b] = lines {
@@ -209,6 +212,45 @@ mod tests {
     use crate::kurbo::{Affine, BezPath};
     use crate::peniko::Fill;
     use crate::strip_generator::{StripGenerator, StripStorage};
+
+    #[test]
+    fn skewed_band_covers_interior_tiles() {
+        let mut path = BezPath::new();
+        path.move_to((1.875, 1.25));
+        path.line_to((15.875, 1.25));
+        path.line_to((19.475, 13.25));
+        path.line_to((5.475, 13.25));
+        path.close_path();
+        let mut storage = StripStorage::default();
+        let mut generator = StripGenerator::new(20, 16, Level::baseline());
+        generator.canvas = true;
+        generator.generate_filled_path(
+            path,
+            Fill::NonZero,
+            Affine::IDENTITY,
+            None,
+            &mut storage,
+            None,
+        );
+
+        // Both boundary tile rows need per-pixel coverage between the sides.
+        for (row, expected) in [(0, [0, 191, 255, 255]), (12, [255, 64, 0, 0])] {
+            let column = 9;
+            let pair = storage
+                .strips
+                .windows(2)
+                .find(|pair| {
+                    let strip = pair[0];
+                    strip.y == row
+                        && column >= strip.x
+                        && column - strip.x < strip.width_to(&pair[1])
+                })
+                .expect("interior column has explicit coverage");
+            let strip = pair[0];
+            let start = strip.alpha_idx() as usize + usize::from(column - strip.x) * 4;
+            assert_eq!(storage.alphas[start..start + 4], expected);
+        }
+    }
 
     #[test]
     fn compound_triangle_coverage() {
