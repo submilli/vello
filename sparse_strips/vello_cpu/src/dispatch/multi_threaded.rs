@@ -459,6 +459,10 @@ impl MultiThreadedDispatcher {
 }
 
 impl Dispatcher for MultiThreadedDispatcher {
+    fn viewport_size(&self) -> (u16, u16) {
+        (self.strip_generator.width(), self.strip_generator.height())
+    }
+
     fn has_layers(&self) -> bool {
         self.layer_depth != 0
     }

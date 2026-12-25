@@ -16,6 +16,8 @@ use vello_common::paint::{ImageResolver, Paint};
 use vello_common::pixmap::PixmapMut;
 
 pub(crate) trait Dispatcher: Debug + Send {
+    /// Bounds in the active layer coordinate system, including filter padding.
+    fn viewport_size(&self) -> (u16, u16);
     fn has_layers(&self) -> bool;
     fn fill_path(
         &mut self,

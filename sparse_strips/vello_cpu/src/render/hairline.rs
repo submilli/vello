@@ -20,10 +20,10 @@ pub(super) fn draw(ctx: &mut RenderContext, path: &BezPath, transform: Affine) -
     }
     let [a, b, c, d, _, _] = transform.as_coeffs();
     let fast_len = |x: f32, y: f32| x.abs().max(y.abs()) + 0.5 * x.abs().min(y.abs());
-    let width = stroke.width as f32;
+    let stroke_width = stroke.width as f32;
     let (sx, sy) = (
-        fast_len(width * a as f32, width * b as f32),
-        fast_len(width * c as f32, width * d as f32),
+        fast_len(stroke_width * a as f32, stroke_width * b as f32),
+        fast_len(stroke_width * c as f32, stroke_width * d as f32),
     );
     if !(sx > 0.0 && sy > 0.0 && sx <= 1.0 && sy <= 1.0) {
         return false;
@@ -57,8 +57,10 @@ pub(super) fn draw(ctx: &mut RenderContext, path: &BezPath, transform: Affine) -
     } else {
         (ctx.encode_current_paint(), 255)
     };
+    // Filter layers shift the transformed endpoints into a padded viewport.
+    let (width, height) = ctx.dispatcher.viewport_size();
     segments(path, transform, |start, end| {
-        coverage_spans(start, end, ctx.width, ctx.height, coverage_alpha, |rect| {
+        coverage_spans(start, end, width, height, coverage_alpha, |rect| {
             ctx.dispatcher.fill_path(
                 &rect.to_path(0.1),
                 Fill::NonZero,
@@ -169,4 +171,59 @@ fn segments(path: &BezPath, transform: Affine, mut emit: impl FnMut(Point, Point
         current = next;
     }
     true
+}
+
+#[test]
+fn hairline_shadow_uses_the_shifted_layer_viewport() {
+    use crate::kurbo::Stroke;
+    use crate::peniko::Color;
+    use crate::{Pixmap, Resources};
+    use vello_common::filter_effects::{EdgeMode, Filter, FilterPrimitive};
+
+    for (width, height, dx, dy) in [(16, 1, 1., 0.), (3, 1, 1., 0.), (1, 3, 0., 1.)] {
+        for depth in [1, 2] {
+            let mut ctx = RenderContext::new_with(
+                width,
+                height,
+                crate::RenderSettings {
+                    num_threads: 0,
+                    ..Default::default()
+                },
+            );
+            let shadow = Filter::from_primitive(FilterPrimitive::DropShadowOnly {
+                dx,
+                dy,
+                std_deviation: 0.,
+                color: Color::from_rgba8(0, 0, 255, 255),
+                edge_mode: EdgeMode::None,
+            });
+            for _ in 0..depth {
+                ctx.push_filter_layer(shadow.clone());
+            }
+            let mut line = BezPath::new();
+            if height == 1 {
+                line.move_to((0., 0.5));
+                line.line_to((1., 0.5));
+            } else {
+                line.move_to((0.5, 0.));
+                line.line_to((0.5, 1.));
+            }
+            ctx.set_stroke(Stroke::new(1.).with_caps(Cap::Butt));
+            ctx.set_paint(Color::from_rgba8(0, 255, 0, 128));
+            ctx.stroke_path(&line);
+            for _ in 0..depth {
+                ctx.pop_layer();
+            }
+            let mut result = Pixmap::new(width, height);
+            ctx.render(result.as_mut(), &mut Resources::new());
+            for (i, pixel) in result.data().iter().enumerate() {
+                let alpha = if i == depth { 128 } else { 0 };
+                assert_eq!(
+                    (pixel.b, pixel.a),
+                    (alpha, alpha),
+                    "{width}x{height} depth {depth} pixel {i}"
+                );
+            }
+        }
+    }
 }

@@ -271,6 +271,10 @@ impl SingleThreadedDispatcher {
 }
 
 impl Dispatcher for SingleThreadedDispatcher {
+    fn viewport_size(&self) -> (u16, u16) {
+        (self.viewport.width(), self.viewport.height())
+    }
+
     fn has_layers(&self) -> bool {
         self.recorder.has_layers()
     }
