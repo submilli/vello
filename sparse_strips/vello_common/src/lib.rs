@@ -81,6 +81,7 @@ pub mod paint;
 #[cfg(feature = "pico_svg")]
 pub mod pico_svg;
 pub mod pixmap;
+mod polygon;
 #[doc(hidden)]
 #[cfg(feature = "probe")]
 pub mod probe;

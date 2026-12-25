@@ -18,7 +18,19 @@ use fearless_simd::*;
 ///
 /// The rect bounds should already be clamped to the viewport.
 pub fn render(level: Level, rect: Rect, strip_buf: &mut Vec<Strip>, alpha_buf: &mut Vec<u8>) {
-    dispatch!(level, simd => render_impl(simd, rect, strip_buf, alpha_buf));
+    dispatch!(level, simd => render_impl(simd, rect, strip_buf, alpha_buf, false));
+}
+
+/// Canvas rounds both endpoints to a 1/256 pixel grid after clipping.
+pub(crate) fn render_canvas(
+    level: Level,
+    rect: Rect,
+    strip_buf: &mut Vec<Strip>,
+    alpha_buf: &mut Vec<u8>,
+) {
+    let snap = |x: f64| (x * 256.).round() / 256.;
+    let rect = Rect::new(snap(rect.x0), snap(rect.y0), snap(rect.x1), snap(rect.y1));
+    dispatch!(level, simd => render_impl(simd, rect, strip_buf, alpha_buf, true));
 }
 
 /// Generates strip data for an axis-aligned rectangle.
@@ -41,7 +53,13 @@ pub fn render(level: Level, rect: Rect, strip_buf: &mut Vec<Strip>, alpha_buf: &
 /// The x-alpha masks for the left/right edge tiles are y-independent, so they
 /// are precomputed once and reused across all interior rows.
 #[inline(always)]
-fn render_impl<S: Simd>(s: S, rect: Rect, strip_buf: &mut Vec<Strip>, alpha_buf: &mut Vec<u8>) {
+fn render_impl<S: Simd>(
+    s: S,
+    rect: Rect,
+    strip_buf: &mut Vec<Strip>,
+    alpha_buf: &mut Vec<u8>,
+    canvas: bool,
+) {
     if rect.is_zero_area() {
         return;
     }
@@ -79,8 +97,17 @@ fn render_impl<S: Simd>(s: S, rect: Rect, strip_buf: &mut Vec<Strip>, alpha_buf:
 
     let left_x_cov = coverage(left_tile_x, rect_x0, rect_x1);
     let right_x_cov = coverage(right_tile_x, rect_x0, rect_x1);
-    let left_x_mask = alpha_mask_from_x_coverage(s, &left_x_cov);
-    let right_x_mask = alpha_mask_from_x_coverage(s, &right_x_cov);
+    let single_column = rect_x0.floor() + 1. == rect_x1.ceil();
+    let single_row = rect_y0.floor() + 1. == rect_y1.ceil();
+    let mask = |x: &[f32; 4]| {
+        if canvas {
+            canvas_tile(s, *x, [1.; 4], single_column, false)
+        } else {
+            alpha_mask_from_x_coverage(s, x)
+        }
+    };
+    let left_x_mask = mask(&left_x_cov);
+    let right_x_mask = mask(&right_x_cov);
 
     for tile_y in tile_start_y..tile_end_y {
         let strip_y = tile_y * u32::from(Tile::HEIGHT);
@@ -102,7 +129,11 @@ fn render_impl<S: Simd>(s: S, rect: Rect, strip_buf: &mut Vec<Strip>, alpha_buf:
                 // TODO: We could optimize this so this is only computed for the left-most and right-most
                 // tile of the edge, all intermediate tiles have full horizontal coverage.
                 let x_cov = coverage(col as u16, rect_x0, rect_x1);
-                let combined = combined_tile_alpha(s, &x_cov, &y_cov);
+                let combined = if canvas {
+                    canvas_tile(s, x_cov, y_cov, single_column, single_row)
+                } else {
+                    combined_tile_alpha(s, &x_cov, &y_cov)
+                };
                 alpha_buf.extend_from_slice(combined.as_slice());
                 col += u32::from(Tile::WIDTH);
             }
@@ -175,10 +206,47 @@ fn combined_tile_alpha<S: Simd>(
     u8x16::from_slice(s, &buf)
 }
 
+// A one-row span uses an inclusive final subpixel. A single column
+// against a full row similarly scales by 255. Other corner products
+// truncate on the 256-unit grid before saturation.
+fn canvas_tile<S: Simd>(
+    s: S,
+    x: [f32; 4],
+    y: [f32; 4],
+    single_column: bool,
+    single_row: bool,
+) -> u8x16<S> {
+    let mut buf = [0; 16];
+    for (col, width) in x.iter().enumerate() {
+        for (row, height) in y.iter().enumerate() {
+            let w = (width * 256.) as u32;
+            let mut h = (height * 256.) as u32;
+            if single_row || (single_column && h == 256) {
+                h = h.saturating_sub(1);
+            }
+            buf[4 * col + row] = (((w * h) >> 8).min(255)) as u8;
+        }
+    }
+    u8x16::from_slice(s, &buf)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use alloc::vec::Vec;
+
+    #[test]
+    fn canvas_rect_edges() {
+        for (rect, expected) in [
+            (Rect::new(0., 0.1, 2., 0.3), [50, 0, 50, 0]),
+            (Rect::new(0.5, 0., 2., 1.), [127, 0, 255, 0]),
+            (Rect::new(0.25, 0.25, 1.05, 1.05), [144, 9, 9, 0]),
+        ] {
+            let mut alpha = Vec::new();
+            render_canvas(Level::baseline(), rect, &mut Vec::new(), &mut alpha);
+            assert_eq!([alpha[0], alpha[1], alpha[4], alpha[5]], expected);
+        }
+    }
 
     #[test]
     fn render_edge_row_at_u16_right_edge() {

@@ -518,10 +518,20 @@ impl Dispatcher for MultiThreadedDispatcher {
     fn fill_rect_fast(
         &mut self,
         rect: &Rect,
+        canvas: bool,
         paint: Paint,
         blend_mode: BlendMode,
         mask: Option<Mask>,
     ) {
+        if canvas {
+            self.register_task(RenderTaskType::CanvasRect {
+                rect: *rect,
+                paint,
+                blend_mode,
+                mask,
+            });
+            return;
+        }
         // For multi-threaded, fall back to path-based rendering.
         // TODO: Implement optimized rect strip generation in worker threads.
         let start = self.allocation_group.path.len() as u32;
@@ -852,6 +862,12 @@ pub(crate) struct RenderTask {
 
 #[derive(Debug, Clone)]
 pub(crate) enum RenderTaskType {
+    CanvasRect {
+        rect: Rect,
+        paint: Paint,
+        blend_mode: BlendMode,
+        mask: Option<Mask>,
+    },
     FillPath {
         path_range: Range<u32>,
         transform: Affine,

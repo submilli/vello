@@ -14,6 +14,7 @@ pub(crate) fn estimate_render_task_cost(task: &RenderTaskType, paths: &[PathEl])
     const LAYER_COST: f32 = 10.0;
 
     match task {
+        RenderTaskType::CanvasRect { .. } => 4.0,
         RenderTaskType::FillPath {
             path_range,
             transform,

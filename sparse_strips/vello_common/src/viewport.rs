@@ -84,6 +84,11 @@ impl ViewportState {
         self.clip_state.pop_clip();
     }
 
+    /// Use analytic Canvas polygon coverage for fills and clips.
+    pub fn enable_canvas_coverage(&mut self) {
+        self.strip_generator.canvas = true;
+    }
+
     /// Push a new root viewport.
     pub fn push_root_viewport(&mut self, filter_data: &FilterData) {
         let padding = filter_data.source_padding;
@@ -98,7 +103,8 @@ impl ViewportState {
             .saturating_add(padding.top)
             .saturating_add(padding.bottom);
         // TODO: Use a pool of strip generators.
-        let filter_generator = StripGenerator::new(width, height, self.level);
+        let mut filter_generator = StripGenerator::new(width, height, self.level);
+        filter_generator.canvas = self.strip_generator.canvas;
         let parent_generator = core::mem::replace(&mut self.strip_generator, filter_generator);
         self.strip_generator_stack.push(parent_generator);
 

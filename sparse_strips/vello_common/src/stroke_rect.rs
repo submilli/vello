@@ -91,8 +91,7 @@ pub(crate) fn outline(rect: Rect, style: &Stroke, tolerance: f64) -> Option<BezP
 }
 
 /// Skia analytic line edges start on a 1/256 X grid and a quarter-pixel Y
-/// grid. Apply this only to admitted axis-aligned, antialiased straight
-/// rectangle contours; aliased paths retain their original geometry.
+/// grid. Callers exclude aliased paths and flattened curves.
 pub(crate) fn snap_edges(lines: &mut [crate::flatten::Line]) {
     let snap = |p: &mut crate::flatten::Point| {
         p.x = (p.x * 256.0).trunc() / 256.0;

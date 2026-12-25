@@ -79,6 +79,7 @@ impl StripStorage {
 /// An object for easily generating strips for a filled/stroked path.
 #[derive(Debug)]
 pub struct StripGenerator {
+    pub(crate) canvas: bool,
     pub(crate) level: Level,
     line_buf: Vec<Line>,
     flatten_ctx: FlattenCtx,
@@ -94,6 +95,7 @@ impl StripGenerator {
     pub fn new(width: u16, height: u16, level: Level) -> Self {
         Self {
             level,
+            canvas: false,
             line_buf: Vec::new(),
             tiles: Tiles::new(level, width, height),
             flatten_ctx: FlattenCtx::default(),
@@ -129,6 +131,12 @@ impl StripGenerator {
         let cull_bbox = clip_path
             .map(|clip_path| clip_path.bbox)
             .unwrap_or(RectU16::new(0, 0, self.width, self.height));
+        let mut straight = self.canvas && aliasing_threshold.is_none();
+        let mut contours = 0_usize;
+        let path = path.into_iter().inspect(|el| {
+            contours += usize::from(matches!(el, PathEl::MoveTo(_)));
+            straight &= !matches!(el, PathEl::QuadTo(..) | PathEl::CurveTo(..));
+        });
         flatten::fill(
             self.level,
             path,
@@ -138,7 +146,18 @@ impl StripGenerator {
             cull_bbox,
         );
 
-        self.generate_with_clip(aliasing_threshold, strip_storage, fill_rule, clip_path);
+        let polygon = if straight && crate::polygon::prepare(&mut self.line_buf, self.height) {
+            Some(crate::polygon::Scan::from_contours(contours))
+        } else {
+            None
+        };
+        self.generate_with_clip(
+            aliasing_threshold,
+            strip_storage,
+            fill_rule,
+            clip_path,
+            polygon,
+        );
     }
 
     /// Generate the strips for a stroked path.
@@ -175,7 +194,13 @@ impl StripGenerator {
         if snap_edges {
             crate::stroke_rect::snap_edges(&mut self.line_buf);
         }
-        self.generate_with_clip(aliasing_threshold, strip_storage, Fill::NonZero, clip_path);
+        self.generate_with_clip(
+            aliasing_threshold,
+            strip_storage,
+            Fill::NonZero,
+            clip_path,
+            None,
+        );
     }
 
     fn generate_with_clip(
@@ -184,6 +209,7 @@ impl StripGenerator {
         strip_storage: &mut StripStorage,
         fill_rule: Fill,
         clip_path: Option<PathDataRef<'_>>,
+        polygon: Option<crate::polygon::Scan>,
     ) {
         self.tiles
             .make_tiles_analytic_aa(self.level, &self.line_buf, self.width, self.height);
@@ -192,13 +218,14 @@ impl StripGenerator {
 
         let level = self.level;
         let tiles = &self.tiles;
-        let line_buf = &self.line_buf;
+        let line_buf = &mut self.line_buf;
         render_with_clip(
             level,
             &mut self.temp_storage,
             strip_storage,
             clip_path,
             |strips, alphas| {
+                let start = strips.len();
                 strip::render(
                     level,
                     tiles,
@@ -208,6 +235,9 @@ impl StripGenerator {
                     aliasing_threshold,
                     line_buf,
                 );
+                if let Some(scan) = polygon {
+                    scan.finish_row(line_buf, &strips[start..], alphas);
+                }
             },
         );
     }
@@ -222,11 +252,20 @@ impl StripGenerator {
         strip_storage: &mut StripStorage,
         clip_path: Option<PathDataRef<'_>>,
     ) {
+        self.generate_rect(rect, strip_storage, clip_path, false);
+    }
+
+    /// Generate rectangle strips, optionally using Canvas endpoint rounding.
+    pub fn generate_rect(
+        &mut self,
+        rect: &Rect,
+        strip_storage: &mut StripStorage,
+        clip_path: Option<PathDataRef<'_>>,
+        canvas: bool,
+    ) {
         let viewport = Rect::new(0.0, 0.0, self.width as f64, self.height as f64);
         let clip_bbox = clip_path
             .map(|clip| {
-                // Clip bbox is always guaranteed to be within viewport bounds, so no need to
-                // intersect again.
                 Rect::new(
                     f64::from(clip.bbox.x0),
                     f64::from(clip.bbox.y0),
@@ -235,7 +274,9 @@ impl StripGenerator {
                 )
             })
             .unwrap_or(viewport);
-        let clamped = rect.abs().intersect(clip_bbox);
+        // Clip strips are rounded out to tile boundaries. A partially
+        // visible tile can extend beyond the final viewport row.
+        let clamped = rect.abs().intersect(clip_bbox).intersect(viewport);
 
         let level = self.level;
         render_with_clip(
@@ -244,7 +285,11 @@ impl StripGenerator {
             strip_storage,
             clip_path,
             |strips, alphas| {
-                rect::render(level, clamped, strips, alphas);
+                if canvas {
+                    rect::render_canvas(level, clamped, strips, alphas);
+                } else {
+                    rect::render(level, clamped, strips, alphas);
+                }
             },
         );
     }
@@ -301,6 +346,99 @@ mod tests {
     use crate::kurbo::{Affine, Rect, Shape};
     use crate::peniko::Fill;
     use crate::strip_generator::{StripGenerator, StripStorage};
+
+    #[test]
+    fn generic_triangle_retains_geometric_coverage() {
+        let mut generator = StripGenerator::new(2, 1, Level::baseline());
+        let mut path = crate::kurbo::BezPath::new();
+        path.move_to((0., 0.));
+        path.line_to((2., 0.));
+        path.line_to((0., 0.0625));
+        path.close_path();
+        let mut storage = StripStorage::default();
+        generator.generate_filled_path(
+            path,
+            Fill::NonZero,
+            Affine::IDENTITY,
+            None,
+            &mut storage,
+            None,
+        );
+        assert_eq!([storage.alphas[0], storage.alphas[4]], [12, 4]);
+    }
+
+    #[test]
+    fn shifted_triangle() {
+        let mut generator = StripGenerator::new(2, 1, Level::baseline());
+        generator.canvas = true;
+        let mut samples = alloc::vec::Vec::new();
+        for y in [0.0, 0.0625, 0.125, 0.25] {
+            for h in [0.0625, 0.125, 1.0] {
+                let mut path = crate::kurbo::BezPath::new();
+                path.move_to((0.0, 0.0));
+                path.line_to((2.0, 0.0));
+                path.line_to((0.0, h));
+                path.close_path();
+                let mut storage = StripStorage::default();
+                generator.generate_filled_path(
+                    path,
+                    Fill::NonZero,
+                    Affine::translate((0.0, y)),
+                    None,
+                    &mut storage,
+                    None,
+                );
+                samples.push([
+                    storage.alphas.first().copied().unwrap_or(0),
+                    storage.alphas.get(4).copied().unwrap_or(0),
+                ]);
+            }
+        }
+        assert_eq!(
+            samples,
+            [
+                [0, 0],
+                [48, 16],
+                [191, 64],
+                [48, 16],
+                [48, 16],
+                [203, 68],
+                [0, 0],
+                [0, 0],
+                [162, 52],
+                [0, 0],
+                [48, 16],
+                [175, 64]
+            ]
+        );
+    }
+
+    #[test]
+    fn mirrored_triangle_in_second_tile_row() {
+        let mut generator = StripGenerator::new(11, 6, Level::baseline());
+        generator.canvas = true;
+        let mut path = crate::kurbo::BezPath::new();
+        path.move_to((0.0, 0.125));
+        path.line_to((2.0, 0.125));
+        path.line_to((0.0, 1.125));
+        path.close_path();
+        let mut storage = StripStorage::default();
+        generator.generate_filled_path(
+            path,
+            Fill::NonZero,
+            Affine::new([-1., 0., 0., 1., 10., 5.]),
+            None,
+            &mut storage,
+            None,
+        );
+        let strip = storage.strips[0];
+        assert_eq!((strip.x, strip.y), (8, 4));
+        let start = strip.alpha_idx() as usize + 1;
+        assert_eq!(
+            [storage.alphas[start], storage.alphas[start + 4]],
+            [52, 162]
+        );
+    }
 
     #[test]
     fn reset() {

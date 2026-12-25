@@ -58,6 +58,10 @@ impl SingleThreadedDispatcher {
         }
     }
 
+    pub(crate) fn enable_canvas_coverage(&mut self) {
+        self.viewport.enable_canvas_coverage();
+    }
+
     /// Rasterizes the scene using f32 precision (high quality).
     ///
     /// This dispatches to the appropriate SIMD implementation based on the
@@ -334,6 +338,7 @@ impl Dispatcher for SingleThreadedDispatcher {
     fn fill_rect_fast(
         &mut self,
         rect: &Rect,
+        canvas: bool,
         paint: Paint,
         blend_mode: BlendMode,
         mask: Option<Mask>,
@@ -342,7 +347,7 @@ impl Dispatcher for SingleThreadedDispatcher {
         let strip_storage = &mut self.strip_storage;
         self.viewport
             .with_generator_and_clip(|strip_generator, clip_path| {
-                strip_generator.generate_filled_rect_fast(rect, strip_storage, clip_path);
+                strip_generator.generate_rect(rect, strip_storage, clip_path, canvas);
             });
         self.record_fill(strip_start, paint, blend_mode, mask);
     }

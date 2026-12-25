@@ -278,6 +278,26 @@ impl RenderContext {
         let dispatcher: Box<dyn Dispatcher> =
             { Box::new(SingleThreadedDispatcher::new(width, height, settings.level)) };
 
+        Self::with_dispatcher(width, height, settings, dispatcher)
+    }
+
+    /// Canvas owns a synchronous single-threaded scene including filter viewports.
+    pub fn new_canvas(width: u16, height: u16) -> Self {
+        let settings = RenderSettings {
+            num_threads: 0,
+            ..RenderSettings::default()
+        };
+        let mut dispatcher = SingleThreadedDispatcher::new(width, height, settings.level);
+        dispatcher.enable_canvas_coverage();
+        Self::with_dispatcher(width, height, settings, Box::new(dispatcher))
+    }
+
+    fn with_dispatcher(
+        width: u16,
+        height: u16,
+        settings: RenderSettings,
+        dispatcher: Box<dyn Dispatcher>,
+    ) -> Self {
         let encoded_paints = vec![];
         let temp_path = BezPath::new();
         let aliasing_threshold = None;
@@ -297,6 +317,15 @@ impl RenderContext {
             encoded_paints,
             filter: None,
         }
+    }
+
+    /// Create a Canvas filter source with device-space origin.
+    pub fn new_canvas_with_origin(width: u16, height: u16, origin: Point) -> Self {
+        let mut context = Self::new_canvas(width, height);
+        context
+            .root_transforms
+            .push_root(Affine::translate((-origin.x, -origin.y)));
+        context
     }
 
     /// Isolate a device-space region while preserving caller path/paint transforms.
@@ -427,6 +456,15 @@ impl RenderContext {
 
     /// Fill a rectangle.
     pub fn fill_rect(&mut self, rect: &Rect) {
+        self.fill_rect_impl(rect, false);
+    }
+
+    /// Fill an immediate Canvas rectangle using fixed-point edge coverage.
+    pub fn fill_canvas_rect(&mut self, rect: &Rect) {
+        self.fill_rect_impl(rect, true);
+    }
+
+    fn fill_rect_impl(&mut self, rect: &Rect, canvas: bool) {
         self.with_optional_filter(|ctx| {
             let paint = ctx.encode_current_paint();
             let transform = ctx
@@ -441,6 +479,7 @@ impl RenderContext {
                 let transformed_rect = transform.transform_rect_bbox(*rect);
                 ctx.dispatcher.fill_rect_fast(
                     &transformed_rect,
+                    canvas,
                     paint,
                     ctx.state.blend_mode,
                     ctx.mask.clone(),
