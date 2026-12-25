@@ -518,13 +518,14 @@ impl Dispatcher for MultiThreadedDispatcher {
     fn fill_rect_fast(
         &mut self,
         rect: &Rect,
-        canvas: bool,
+        canvas: Option<vello_common::rect::CanvasRect>,
         paint: Paint,
         blend_mode: BlendMode,
         mask: Option<Mask>,
     ) {
-        if canvas {
+        if let Some(mode) = canvas {
             self.register_task(RenderTaskType::CanvasRect {
+                mode,
                 rect: *rect,
                 paint,
                 blend_mode,
@@ -863,6 +864,7 @@ pub(crate) struct RenderTask {
 #[derive(Debug, Clone)]
 pub(crate) enum RenderTaskType {
     CanvasRect {
+        mode: vello_common::rect::CanvasRect,
         rect: Rect,
         paint: Paint,
         blend_mode: BlendMode,

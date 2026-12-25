@@ -11,6 +11,20 @@ use crate::tile::Tile;
 use alloc::vec::Vec;
 use fearless_simd::*;
 
+/// Coverage rules for the two Canvas rectangle operations.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CanvasRect {
+    /// Immediate fillRect, with fixed-point endpoints.
+    Immediate,
+    /// Single rectangular contour spanning at least three visible columns.
+    WidePath,
+}
+
+/// Narrow contours use the ordinary analytic path scanner.
+pub fn wide_canvas_path(bounds: Rect) -> bool {
+    (bounds.x1 as f32).ceil() - (bounds.x0 as f32).floor() > 2.
+}
+
 /// Render a pixel-aligned rectangle directly into strips.
 ///
 /// This bypasses the full path processing pipeline (flatten → tiles → strips)
@@ -18,19 +32,24 @@ use fearless_simd::*;
 ///
 /// The rect bounds should already be clamped to the viewport.
 pub fn render(level: Level, rect: Rect, strip_buf: &mut Vec<Strip>, alpha_buf: &mut Vec<u8>) {
-    dispatch!(level, simd => render_impl(simd, rect, strip_buf, alpha_buf, false));
+    dispatch!(level, simd => render_impl(simd, rect, strip_buf, alpha_buf, None));
 }
 
 /// Canvas rounds both endpoints to a 1/256 pixel grid after clipping.
 pub(crate) fn render_canvas(
+    mode: CanvasRect,
     level: Level,
     rect: Rect,
     strip_buf: &mut Vec<Strip>,
     alpha_buf: &mut Vec<u8>,
 ) {
+    if mode == CanvasRect::WidePath {
+        dispatch!(level, simd => render_impl(simd, rect, strip_buf, alpha_buf, Some(mode)));
+        return;
+    }
     let snap = |x: f64| (x * 256.).round() / 256.;
     let rect = Rect::new(snap(rect.x0), snap(rect.y0), snap(rect.x1), snap(rect.y1));
-    dispatch!(level, simd => render_impl(simd, rect, strip_buf, alpha_buf, true));
+    dispatch!(level, simd => render_impl(simd, rect, strip_buf, alpha_buf, Some(mode)));
 }
 
 /// Generates strip data for an axis-aligned rectangle.
@@ -58,7 +77,7 @@ fn render_impl<S: Simd>(
     rect: Rect,
     strip_buf: &mut Vec<Strip>,
     alpha_buf: &mut Vec<u8>,
-    canvas: bool,
+    canvas: Option<CanvasRect>,
 ) {
     if rect.is_zero_area() {
         return;
@@ -100,8 +119,8 @@ fn render_impl<S: Simd>(
     let single_column = rect_x0.floor() + 1. == rect_x1.ceil();
     let single_row = rect_y0.floor() + 1. == rect_y1.ceil();
     let mask = |x: &[f32; 4]| {
-        if canvas {
-            canvas_tile(s, *x, [1.; 4], single_column, false)
+        if let Some(mode) = canvas {
+            canvas_tile(mode, s, *x, [1.; 4], single_column, false)
         } else {
             alpha_mask_from_x_coverage(s, x)
         }
@@ -129,8 +148,8 @@ fn render_impl<S: Simd>(
                 // TODO: We could optimize this so this is only computed for the left-most and right-most
                 // tile of the edge, all intermediate tiles have full horizontal coverage.
                 let x_cov = coverage(col as u16, rect_x0, rect_x1);
-                let combined = if canvas {
-                    canvas_tile(s, x_cov, y_cov, single_column, single_row)
+                let combined = if let Some(mode) = canvas {
+                    canvas_tile(mode, s, x_cov, y_cov, single_column, single_row)
                 } else {
                     combined_tile_alpha(s, &x_cov, &y_cov)
                 };
@@ -210,6 +229,7 @@ fn combined_tile_alpha<S: Simd>(
 // against a full row similarly scales by 255. Other corner products
 // truncate on the 256-unit grid before saturation.
 fn canvas_tile<S: Simd>(
+    mode: CanvasRect,
     s: S,
     x: [f32; 4],
     y: [f32; 4],
@@ -219,6 +239,16 @@ fn canvas_tile<S: Simd>(
     let mut buf = [0; 16];
     for (col, width) in x.iter().enumerate() {
         for (row, height) in y.iter().enumerate() {
+            if mode == CanvasRect::WidePath {
+                // The analytic rectangle scanner truncates pixel area and
+                // collapses coverage within 1/32 of either endpoint.
+                buf[4 * col + row] = match (width * height * 255.) as u8 {
+                    0..=7 => 0,
+                    248.. => 255,
+                    alpha => alpha,
+                };
+                continue;
+            }
             let w = (width * 256.) as u32;
             let mut h = (height * 256.) as u32;
             if single_row || (single_column && h == 256) {
@@ -236,6 +266,22 @@ mod tests {
     use alloc::vec::Vec;
 
     #[test]
+    fn wide_path_edges() {
+        assert!(!wide_canvas_path(Rect::new(0., 0., 2., 3.)));
+        assert!(!wide_canvas_path(Rect::new(0., 0., 2.000_000_01, 3.)));
+        assert!(wide_canvas_path(Rect::new(0., 0., 2.01, 3.)));
+        let mut alpha = Vec::new();
+        render_canvas(
+            CanvasRect::WidePath,
+            Level::baseline(),
+            Rect::new(0.5, 0.0625, 3.5, 2.0625),
+            &mut Vec::new(),
+            &mut alpha,
+        );
+        assert_eq!(&alpha[..8], &[119, 127, 0, 0, 239, 255, 15, 0]);
+    }
+
+    #[test]
     fn canvas_rect_edges() {
         for (rect, expected) in [
             (Rect::new(0., 0.1, 2., 0.3), [50, 0, 50, 0]),
@@ -243,7 +289,13 @@ mod tests {
             (Rect::new(0.25, 0.25, 1.05, 1.05), [144, 9, 9, 0]),
         ] {
             let mut alpha = Vec::new();
-            render_canvas(Level::baseline(), rect, &mut Vec::new(), &mut alpha);
+            render_canvas(
+                CanvasRect::Immediate,
+                Level::baseline(),
+                rect,
+                &mut Vec::new(),
+                &mut alpha,
+            );
             assert_eq!([alpha[0], alpha[1], alpha[4], alpha[5]], expected);
         }
     }

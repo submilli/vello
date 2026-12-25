@@ -456,15 +456,20 @@ impl RenderContext {
 
     /// Fill a rectangle.
     pub fn fill_rect(&mut self, rect: &Rect) {
-        self.fill_rect_impl(rect, false);
+        self.fill_rect_impl(rect, None);
     }
 
     /// Fill an immediate Canvas rectangle using fixed-point edge coverage.
     pub fn fill_canvas_rect(&mut self, rect: &Rect) {
-        self.fill_rect_impl(rect, true);
+        self.fill_rect_impl(rect, Some(vello_common::rect::CanvasRect::Immediate));
     }
 
-    fn fill_rect_impl(&mut self, rect: &Rect, canvas: bool) {
+    /// Fill a wide rectangular Canvas path with analytic area coverage.
+    pub fn fill_canvas_path_rect(&mut self, rect: &Rect) {
+        self.fill_rect_impl(rect, Some(vello_common::rect::CanvasRect::WidePath));
+    }
+
+    fn fill_rect_impl(&mut self, rect: &Rect, canvas: Option<vello_common::rect::CanvasRect>) {
         self.with_optional_filter(|ctx| {
             let paint = ctx.encode_current_paint();
             let transform = ctx

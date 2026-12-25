@@ -252,7 +252,7 @@ impl StripGenerator {
         strip_storage: &mut StripStorage,
         clip_path: Option<PathDataRef<'_>>,
     ) {
-        self.generate_rect(rect, strip_storage, clip_path, false);
+        self.generate_rect(rect, strip_storage, clip_path, None);
     }
 
     /// Generate rectangle strips, optionally using Canvas endpoint rounding.
@@ -261,7 +261,7 @@ impl StripGenerator {
         rect: &Rect,
         strip_storage: &mut StripStorage,
         clip_path: Option<PathDataRef<'_>>,
-        canvas: bool,
+        canvas: Option<rect::CanvasRect>,
     ) {
         let viewport = Rect::new(0.0, 0.0, self.width as f64, self.height as f64);
         let clip_bbox = clip_path
@@ -285,8 +285,8 @@ impl StripGenerator {
             strip_storage,
             clip_path,
             |strips, alphas| {
-                if canvas {
-                    rect::render_canvas(level, clamped, strips, alphas);
+                if let Some(mode) = canvas {
+                    rect::render_canvas(mode, level, clamped, strips, alphas);
                 } else {
                     rect::render(level, clamped, strips, alphas);
                 }

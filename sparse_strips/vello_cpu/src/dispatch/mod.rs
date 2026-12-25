@@ -43,7 +43,7 @@ pub(crate) trait Dispatcher: Debug + Send {
     fn fill_rect_fast(
         &mut self,
         rect: &Rect,
-        canvas: bool,
+        canvas: Option<vello_common::rect::CanvasRect>,
         paint: Paint,
         blend_mode: BlendMode,
         mask: Option<Mask>,

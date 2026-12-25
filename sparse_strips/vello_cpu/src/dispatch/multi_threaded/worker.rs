@@ -65,6 +65,7 @@ impl Worker {
         {
             match task {
                 RenderTaskType::CanvasRect {
+                    mode,
                     rect,
                     paint,
                     blend_mode,
@@ -75,7 +76,7 @@ impl Worker {
                         &rect,
                         &mut self.strip_storage,
                         path_clip,
-                        true,
+                        Some(mode),
                     );
                     let end = self.strip_storage.strips.len() as u32;
                     render_task.allocation_group.recorded_commands.push(
