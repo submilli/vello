@@ -162,6 +162,7 @@ mod text;
 mod text_debug;
 mod util;
 
+pub mod direct;
 #[doc(hidden)]
 pub mod fine;
 #[doc(hidden)]
