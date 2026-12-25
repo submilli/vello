@@ -892,6 +892,7 @@ impl<'a, B> GlyphRunBuilder<'a, B> {
                 scene_paint_transform: transform * paint_transform,
                 glyph_transform: None,
                 hint: true,
+                quarter_pixel_x: false,
                 normalized_coords: &[],
             },
             backend,
@@ -923,6 +924,13 @@ impl<'a, B> GlyphRunBuilder<'a, B> {
     /// and `glyph_transform` have a uniform scale and no vertical skew or rotation.
     pub fn hint(mut self, hint: bool) -> Self {
         self.run.hint = hint;
+        self
+    }
+
+    /// Snap hinted outline origins horizontally to the nearest quarter device
+    /// pixel, with ties toward positive infinity. Disabled by default.
+    pub fn quarter_pixel_x(mut self, enabled: bool) -> Self {
+        self.run.quarter_pixel_x = enabled;
         self
     }
 
@@ -1196,6 +1204,9 @@ fn calculate_outline_transform(
         .as_coeffs();
 
     if hinting_instance.is_some() {
+        if draw_props.quarter_pixel_x {
+            final_transform[4] = (final_transform[4] * 4.0 + 0.5).floor() * 0.25;
+        }
         final_transform[5] = final_transform[5].round();
     }
 
@@ -1472,6 +1483,7 @@ pub struct GlyphRun<'a> {
     normalized_coords: &'a [skrifa::instance::NormalizedCoord],
     /// Controls whether font hinting is enabled.
     hint: bool,
+    quarter_pixel_x: bool,
 }
 
 struct PreparedGlyphRun<'a> {
@@ -1518,6 +1530,7 @@ struct PreparedGlyphRun<'a> {
 /// Properties for easily calculating the transform of a positioned glyph.
 #[derive(Clone, Copy, Debug)]
 struct DrawProps {
+    quarter_pixel_x: bool,
     // Why do we need two separate transforms? Fundamentally, the problem is that the order
     // of application should be:
     // `run_transform` * `glyph_position` * `font_size` * `glyph_transform`.
@@ -1671,6 +1684,7 @@ fn prepare_glyph_run<'a>(run: GlyphRun<'a>, hint_cache: &'a mut HintCache) -> Pr
         },
         glyph_transform: run.glyph_transform,
         draw_props: DrawProps {
+            quarter_pixel_x: run.quarter_pixel_x,
             positioning_transform: run
                 .transform
                 // Translation factor is already considered in `effective_transform`, so we need to remove
@@ -2365,6 +2379,7 @@ mod tests {
             glyph_transform: None,
             normalized_coords: &[],
             hint: false,
+            quarter_pixel_x: false,
         }
         .build(
             core::iter::once(glyph),
@@ -2461,6 +2476,39 @@ mod tests {
         ensure_no_cache(TestGlyphKind::Bitmap, Style::Fill, false);
     }
     #[test]
+    fn quarter_pixel_placement_uses_positioned_device_origins() {
+        let font = test_font(TestGlyphKind::Outline);
+        let mut glyph = test_glyph(&font, TestGlyphKind::Outline);
+        for (x, hint, quarter_pixel_x, expected) in [
+            (0.25, true, true, 0.0),
+            (0.375, true, true, 0.25),
+            (0.25, true, false, -0.125),
+            (0.25, false, true, -0.125),
+        ] {
+            glyph.x = x;
+            let mut hints = HintCache::default();
+            let transform = Affine::translate((-0.625, 0.0)) * Affine::scale(2.0);
+            let run = prepare_glyph_run(
+                GlyphRun {
+                    font: font.clone(),
+                    font_size: 20.0,
+                    font_embolden: FontEmbolden::default(),
+                    transform,
+                    scene_paint_transform: transform,
+                    glyph_transform: None,
+                    normalized_coords: &[],
+                    hint,
+                    quarter_pixel_x,
+                },
+                &mut hints,
+            );
+            let outline = calculate_outline_transform(glyph, run.draw_props, run.hinting_instance);
+            assert_eq!(outline.translation().x, expected);
+            assert_eq!(run.scene_paint_transform, transform);
+        }
+    }
+
+    #[test]
     fn embolden_has_nominal_pixel_units_across_cache_sizes_and_absorbed_scales() {
         let font = test_font(TestGlyphKind::Outline);
         let glyph = test_glyph(&font, TestGlyphKind::Outline);
@@ -2481,6 +2529,7 @@ mod tests {
                         glyph_transform: None,
                         normalized_coords: &[],
                         hint: false,
+                        quarter_pixel_x: false,
                     },
                     &mut hints,
                 );
